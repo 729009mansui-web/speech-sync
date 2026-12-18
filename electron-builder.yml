@@ -1,0 +1,19 @@
+appId: local.speechsync.desktop
+productName: SpeechSync
+directories:
+  output: release
+files:
+  - dist/**/*
+  - package.json
+asar: true
+asarUnpack:
+  - "**/node_modules/sherpa-onnx-*/**/*"
+npmRebuild: false
+extraResources:
+  - from: resources/models
+    to: models
+  - from: probes/model-probe.mjs
+    to: probes/model-probe.mjs
+linux:
+  target: [AppImage, dir]
+  category: AudioVideo

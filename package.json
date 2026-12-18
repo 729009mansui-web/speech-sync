@@ -1,0 +1,29 @@
+{
+  "name": "speech-sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local recording and speech model validation",
+  "main": "dist/desktop/main.cjs",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "dev": "npm run build && electron .",
+    "build": "tsc --noEmit && vite build && vite build --mode desktop",
+    "probe": "node probes/model-probe.mjs",
+    "download-models": "node scripts/download-models.mjs",
+    "pack:linux": "npm run build && electron-builder --linux AppImage dir"
+  },
+  "dependencies": {
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "sherpa-onnx-node": "1.12.20"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.30",
+    "@types/react": "19.1.6",
+    "@types/react-dom": "19.1.5",
+    "electron": "36.4.0",
+    "electron-builder": "26.0.12",
+    "typescript": "5.8.3",
+    "vite": "6.3.5"
+  }
+}

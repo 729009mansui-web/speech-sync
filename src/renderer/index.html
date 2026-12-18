@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; worker-src 'self'; media-src speechsync-audio:;">
+  <title>SpeechSync</title>
+  <style>
+    body { margin: 0; background: #eef1f5; color: #152236; font: 15px system-ui, sans-serif; }
+    main { max-width: 700px; margin: 32px auto; padding: 0 20px; }
+    section { padding: 16px 20px; margin: 14px 0; background: white; border-radius: 12px; }
+    h1 { margin: 0; } h2 { margin: 0 0 12px; font-size: 18px; }
+    button, select { font: inherit; padding: 7px 12px; margin: 0 8px 8px 0; }
+    audio { display: block; width: 100%; }
+    pre { overflow: auto; max-height: 240px; }
+    [role=alert] { color: #9b2424; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="./main.tsx"></script>
+</body>
+</html>
