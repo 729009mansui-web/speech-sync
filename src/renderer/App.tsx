@@ -3,7 +3,10 @@ import { SAMPLE_RATE, StopState, type FollowState, type ProbeStatus, type Refine
 import { startRecorder } from './audio/recorder';
 import { normalizeRecognition, normalizeScript } from '../shared/aligner/normalizer';
 import { StreamingAligner } from '../shared/aligner/streamingAligner';
-import { previewSpans, Teleprompter } from './Teleprompter';
+import { Teleprompter } from './Teleprompter';
+import { ReviewView } from './ReviewView';
+
+type AppMode = 'prepare' | 'live' | 'review';
 
 const EMPTY_FOLLOW: FollowState = { cursor: -1, maxReachedCursor: -1, ambiguous: false };
 const SAMPLE_SCRIPT = '欢迎大家，今天介绍 React。\n\n这里是一段用来演示跳读的内容。' +
@@ -12,6 +15,7 @@ const SAMPLE_SCRIPT = '欢迎大家，今天介绍 React。\n\n这里是一段�
 export function App() {
   const api = window.speechSync;
   const recorder = useRef<Awaited<ReturnType<typeof startRecorder>> | null>(null);
+  const [mode, setMode] = useState<AppMode>('prepare');
   const [info, setInfo] = useState<SessionInfo>();
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [selection, setSelection] = useState('');
@@ -24,8 +28,7 @@ export function App() {
   const [script, setScript] = useState('');
   const [follow, setFollow] = useState(EMPTY_FOLLOW);
   const [timeline, setTimeline] = useState<Timeline>();
-  const [fontSize, setFontSize] = useState(34);
-  const [range, setRange] = useState<{ start: number; end: number }>();
+  const [fontSize, setFontSize] = useState(32);
   const [refinement, setRefinement] = useState<RefineUpdate>();
   const reviewId = useRef('');
   const latestRefinement = useRef<RefineUpdate | undefined>(undefined);
@@ -36,8 +39,6 @@ export function App() {
   const activeId = useRef('');
   const reopenRequest = useRef(0);
   const tokens = useMemo(() => normalizeScript(script), [script]);
-  const spans = useMemo(() => timeline && range
-    ? previewSpans(tokens, timeline, range.start, range.end) : undefined, [tokens, timeline, range]);
 
   useEffect(() => {
     let sawEvent = false;
@@ -60,17 +61,20 @@ export function App() {
     if (event.sessionId !== activeId.current) return;
     setFollow(event.follow);
     setInfo((previous) => previous?.sessionId === event.sessionId
-      ? { ...previous, degraded: previous.degraded || event.degraded,
-        state: event.state === StopState.FinalizingPass1 ? event.state : previous.state }
+      ? {
+          ...previous,
+          degraded: previous.degraded || event.degraded,
+          state: event.state === StopState.FinalizingPass1 ? event.state : previous.state,
+        }
       : previous);
   }), [api]);
+
   useEffect(() => () => clearInterval(simulation.current), []);
 
   const calibrate = useCallback((index: number) => {
     if (simulationAligner.current) setFollow(simulationAligner.current.manualCalibrate(index, simulationSample.current));
     else if (activeId.current) void api.calibrate(activeId.current, index).catch((err: unknown) => setError(String(err)));
   }, [api]);
-  const inspect = useCallback((start: number, end: number) => setRange({ start, end }), []);
 
   function stopSimulation(): void {
     clearInterval(simulation.current);
@@ -94,9 +98,9 @@ export function App() {
     setScript(source);
     setUrl('');
     setTimeline(undefined);
-    setRange(undefined);
     setFollow(EMPTY_FOLLOW);
     setSimulating(true);
+    setMode('live');
     let count = 0;
     simulation.current = setInterval(() => {
       const final = count > spoken.length;
@@ -106,7 +110,7 @@ export function App() {
       setFollow(aligner.update(normalizeRecognition(parts, times), 0, final));
       count++;
       if (final) {
-        setTimeline({ version: 1, anchors: [...aligner.timeline] });
+        setTimeline({ version: 1, timelineVersion: 1, pass: 'pass1', anchors: [...aligner.timeline] });
         stopSimulation();
       }
     }, 230);
@@ -123,8 +127,8 @@ export function App() {
     setTimeline(latest?.sessionId === id && latest.timeline &&
       latest.timelineVersion > (saved.timeline.timelineVersion ?? 0) ? latest.timeline : saved.timeline);
     setFollow(EMPTY_FOLLOW);
-    setRange(undefined);
     setUrl(saved.url);
+    setMode('review');
   }
 
   useEffect(() => { void api.list().then(setSessions).catch((err: unknown) => setError(String(err))); }, [api]);
@@ -153,117 +157,178 @@ export function App() {
 
   const recording = info?.state === StopState.Recording || info?.state === StopState.FlushingWorklet;
   const locked = busy || recording || simulating;
+  const canReview = Boolean(info && timeline && tokens.length > 0 && !recording && !simulating);
+
   return (
-    <main>
-      <h1>SpeechSync</h1>
-      <p>讲稿跟读与录音复盘</p>
-      {error && <p role="alert">{error}</p>}
-      <section>
-        <h2>准备讲稿</h2>
-        <input type="file" accept=".txt,.md,text/plain,text/markdown" aria-label="上传讲稿" disabled={locked}
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = '';
-            if (file) void action(async () => {
-              if (!/\.(txt|md)$/i.test(file.name) || file.size > 400000) throw new Error('请选择有效的 TXT 或 MD 讲稿');
-              setDraft(await file.text());
-            });
-          }} />
-        <textarea value={draft} disabled={locked} maxLength={100000} aria-label="讲稿"
-          placeholder="粘贴讲稿，按空行或 Markdown 标题分段"
-          onChange={(event) => setDraft(event.target.value)} />
-        <button disabled={busy || recording || probing} onClick={simulate}>{simulating ? '停止模拟' : '模拟演讲流'}</button>
-      </section>
-      <section>
-        <h2>录音</h2>
-        <button disabled={locked || probing} onClick={() => void action(async () => {
-          if (!normalizeScript(draft).length) throw new Error('请先导入或粘贴讲稿');
-          reopenRequest.current++;
-          reviewId.current = '';
-          setScript(draft);
-          setFollow(EMPTY_FOLLOW);
-          setTimeline(undefined);
-          setRange(undefined);
-          setUrl('');
-          recorder.current = await startRecorder(draft, update, (err) => {
-            recorder.current = null;
-            setError(String(err));
-            setInfo((previous) => previous && { ...previous, state: StopState.Interrupted });
-            void api.list().then(setSessions).catch(() => undefined);
-          });
-        })}>开始录音</button>
-        <button disabled={busy || !recording} onClick={() => void action(async () => {
-          await recorder.current?.stop(() => setInfo((previous) => previous && {
-            ...previous, state: StopState.DrainingWav,
-          }));
-        })}>停止并保存</button>
-        <p aria-live="polite">{info?.state ?? '等待录音'}</p>
-        {info && <>
-          <p>{info.sampleCount.toLocaleString()} 样本 · {(info.sampleCount / SAMPLE_RATE).toFixed(2)} 秒 · {info.gaps.length} 处缺口</p>
-          {info.gaps.length > 0 && <details><summary>补静音记录</summary>
-            <ul>{info.gaps.map((gap) => <li key={gap.startSample}>
-              样本 {gap.startSample} 起，补静音 {gap.sampleCount} 样本
-            </li>)}</ul>
-          </details>}
-          {info.error && <p role="alert">{info.error}</p>}
-        </>}
-      </section>
-      {refinement?.status === 'running' && <section aria-label="后台精修">
-        <h2>后台精修</h2>
-        <progress aria-label="精修进度" max={1} value={refinement.progress} />
-        <span> {Math.floor(refinement.progress * 100)}%</span>
-        <button onClick={() => void api.cancelRefinement(refinement.sessionId, refinement.timelineVersion)
-          .catch((err: unknown) => setError(String(err)))}>取消精修</button>
-      </section>}
-      {refinement?.sessionId === info?.sessionId && refinement?.status === 'failed' &&
-        <p role="alert">精修失败，已保留初版时间轴。{refinement.error}</p>}
-      {refinement?.sessionId === info?.sessionId && refinement?.status === 'cancelled' &&
-        <p role="status">精修已取消，已保留初版时间轴。</p>}
-      {tokens.length > 0 && <section>
-        <h2>{recording || simulating ? '实时提词' : '讲稿复盘'}</h2>
-        <label>字号 <input type="range" min="20" max="64" value={fontSize}
-          onChange={(event) => setFontSize(Number(event.target.value))} /></label>
-        {(recording || simulating) && <p>进度 {Math.round((follow.maxReachedCursor + 1) * 100 / tokens.length)}%
-          {follow.ambiguous && ' · 重复段落待确认'}
-          {info?.degraded && !simulating && ' · 实时跟随已降级'}</p>}
-        {timeline && info?.degraded && <p>录音期间实时跟随曾降级，初版时间轴可能有缺口。</p>}
-        <Teleprompter script={script} tokens={tokens} follow={follow} fontSize={fontSize}
-          calibrate={recording || simulating ? calibrate : undefined}
-          inspect={timeline ? inspect : undefined} refined={timeline?.pass === 'pass2'} />
-        {spans && <div aria-live="polite">
-          {spans.length ? <><p>{timeline?.pass === 'pass2' ? '精修区间' : 'Pass 1 粗略区间'}</p><ul>{spans.map((span, index) =>
-            <li key={index}>{span.start.toFixed(2)}–{span.end.toFixed(2)} 秒，耗时 {(span.end - span.start).toFixed(2)} 秒</li>
-          )}</ul></> : <p>所选文字暂无可用时间。</p>}
-        </div>}
-      </section>}
-      <section>
-        <h2>会话回放</h2>
-        <select aria-label="已保存会话" value={selection} onChange={(event) => setSelection(event.target.value)}>
-          <option value="">选择会话</option>
-          {sessions.map((item) => <option key={item.sessionId} value={item.sessionId}>
-            {item.sessionId.slice(0, 8)} · {(item.sampleCount / SAMPLE_RATE).toFixed(2)} 秒 · {item.state}
-          </option>)}
-        </select>
-        <button disabled={!selection || locked} onClick={() => void action(() => reopen(selection))}>重开会话</button>
-        {url && <audio key={url} controls preload="metadata" src={url} onError={() => setError('WAV 回放失败')} />}
-      </section>
-      <section>
-        <h2>本地模型</h2>
-        {[false, true].map((models) => <button key={String(models)} disabled={locked || probing}
-          onClick={() => {
-            setProbing(true);
-            setProbe(undefined);
-            void api.probe(models).then(setProbe).catch((err: unknown) => setError(String(err)))
-              .finally(() => setProbing(false));
-          }}>{models ? '加载模型并解码' : '检测原生模块'}</button>)}
-        {probing && <p role="status">正在检测…</p>}
-        {probe && (probe.ok ? <>
-          <p>{probe.models ? '原生模块和模型检测通过' : '原生模块加载通过'}</p>
-          {probe.measurements.length > 0 && <details><summary>探针结果</summary>
-            <pre>{JSON.stringify(probe.measurements, null, 2)}</pre>
-          </details>}
-        </> : <p role="alert">{probe.error}</p>)}
-      </section>
-    </main>
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <h1>SpeechSync</h1>
+          <span>离线语音同步提词 · 演讲时间轴分析</span>
+        </div>
+        <nav className="mode-tabs" aria-label="工作模式">
+          <button type="button" className={mode === 'prepare' ? 'tab active' : 'tab'}
+            disabled={recording || simulating} onClick={() => setMode('prepare')}>1. 准备讲稿</button>
+          <button type="button" className={mode === 'live' ? 'tab active' : 'tab'}
+            onClick={() => setMode('live')}>2. 实时提词</button>
+          <button type="button" className={mode === 'review' ? 'tab active' : 'tab'}
+            disabled={!canReview} onClick={() => setMode('review')}>3. 复盘分析</button>
+        </nav>
+        <div className="session-picker">
+          <select aria-label="已保存会话" value={selection} disabled={locked}
+            onChange={(event) => setSelection(event.target.value)}>
+            <option value="">历史会话 ({sessions.length})</option>
+            {sessions.map((item) => (
+              <option key={item.sessionId} value={item.sessionId}>
+                {item.sessionId.slice(0, 8)} · {(item.sampleCount / SAMPLE_RATE).toFixed(1)}s · {item.state}
+              </option>
+            ))}
+          </select>
+          <button type="button" disabled={!selection || locked}
+            onClick={() => void action(() => reopen(selection))}>打开</button>
+        </div>
+      </header>
+
+      <main className="workspace">
+        {error && <div className="banner error" role="alert">{error}</div>}
+
+        {refinement?.status === 'running' && (
+          <div className="banner info" aria-label="后台精修">
+            <span>Pass 2 离线精修中… {Math.floor(refinement.progress * 100)}%</span>
+            <progress aria-label="精修进度" max={1} value={refinement.progress} />
+            <button type="button" onClick={() => void api.cancelRefinement(refinement.sessionId, refinement.timelineVersion)
+              .catch((err: unknown) => setError(String(err)))}>取消精修</button>
+          </div>
+        )}
+        {refinement?.sessionId === info?.sessionId && refinement?.status === 'failed' && (
+          <div className="banner error" role="alert">精修失败，已保留初版时间轴：{refinement.error}</div>
+        )}
+        {refinement?.sessionId === info?.sessionId && refinement?.status === 'cancelled' && (
+          <div className="banner muted" role="status">精修已取消，已保留初版时间轴。</div>
+        )}
+
+        {mode === 'prepare' && (
+          <div className="prepare-grid">
+            <section className="card">
+              <h2>导入或粘贴讲稿</h2>
+              <div className="row-actions">
+                <input type="file" accept=".txt,.md,text/plain,text/markdown" aria-label="上传讲稿" disabled={locked}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = '';
+                    if (file) void action(async () => {
+                      if (!/\.(txt|md)$/i.test(file.name) || file.size > 400000) throw new Error('请选择有效的 TXT 或 MD 讲稿');
+                      setDraft(await file.text());
+                    });
+                  }} />
+                <button type="button" disabled={locked} onClick={() => setDraft(SAMPLE_SCRIPT)}>填入示例讲稿</button>
+              </div>
+              <textarea value={draft} disabled={locked} maxLength={100000} aria-label="讲稿"
+                placeholder="粘贴讲稿，按空行或 Markdown 标题（# / ##）自动分段…"
+                onChange={(event) => setDraft(event.target.value)} />
+              <div className="row-actions">
+                <button type="button" className="btn-primary" disabled={locked || probing} onClick={() => void action(async () => {
+                  if (!normalizeScript(draft).length) throw new Error('请先导入或粘贴讲稿');
+                  reopenRequest.current++;
+                  reviewId.current = '';
+                  setScript(draft);
+                  setFollow(EMPTY_FOLLOW);
+                  setTimeline(undefined);
+                  setUrl('');
+                  setMode('live');
+                  recorder.current = await startRecorder(draft, update, (err) => {
+                    recorder.current = null;
+                    setError(String(err));
+                    setInfo((previous) => previous && { ...previous, state: StopState.Interrupted });
+                    void api.list().then(setSessions).catch(() => undefined);
+                  });
+                })}>开始录音并实时跟读</button>
+                <button type="button" disabled={busy || recording || probing} onClick={simulate}>
+                  {simulating ? '停止模拟' : '无麦模拟演讲流'}
+                </button>
+              </div>
+            </section>
+
+            <section className="card">
+              <h2>本地引擎诊断</h2>
+              <p className="hint-text">检测 `sherpa-onnx-node` 原生库与本地 Zipformer / Silero VAD / SenseVoice 模型状态。</p>
+              <div className="row-actions">
+                {[false, true].map((models) => (
+                  <button type="button" key={String(models)} disabled={locked || probing}
+                    onClick={() => {
+                      setProbing(true);
+                      setProbe(undefined);
+                      void api.probe(models).then(setProbe).catch((err: unknown) => setError(String(err)))
+                        .finally(() => setProbing(false));
+                    }}>{models ? '加载双模型并解码测试' : '检测原生模块'}</button>
+                ))}
+              </div>
+              {probing && <p role="status">正在检测…</p>}
+              {probe && (probe.ok ? (
+                <>
+                  <p>{probe.models ? '原生模块与双模型解码通过' : '原生模块加载通过'}</p>
+                  {probe.measurements.length > 0 && (
+                    <details><summary>查看实测探针数据</summary>
+                      <pre>{JSON.stringify(probe.measurements, null, 2)}</pre>
+                    </details>
+                  )}
+                </>
+              ) : <p role="alert">{probe.error}</p>)}
+            </section>
+          </div>
+        )}
+
+        {mode === 'live' && (
+          <section className="card">
+            <div className="live-header">
+              <div>
+                <h2>{recording ? '录音与实时提词中' : simulating ? '模拟演讲流跟读中' : '实时提词预览'}</h2>
+                <p className="live-meta" aria-live="polite">
+                  状态：{info?.state ?? (simulating ? 'SIMULATING' : '就绪')}
+                  {info && ` · ${(info.sampleCount / SAMPLE_RATE).toFixed(1)}s · 缺口 ${info.gaps.length}`}
+                  {tokens.length > 0 && ` · 进度 ${Math.round((follow.maxReachedCursor + 1) * 100 / tokens.length)}%`}
+                  {follow.ambiguous && ' · 重复段落待确认'}
+                  {info?.degraded && !simulating && ' · 实时跟随已降级'}
+                </p>
+              </div>
+              <div className="row-actions">
+                <label className="inline-control">
+                  字号 <input type="range" min={20} max={64} value={fontSize}
+                    onChange={(event) => setFontSize(Number(event.target.value))} />
+                </label>
+                {simulating ? (
+                  <button type="button" className="btn-danger" onClick={stopSimulation}>停止模拟</button>
+                ) : (
+                  <button type="button" className="btn-danger" disabled={busy || !recording} onClick={() => void action(async () => {
+                    await recorder.current?.stop(() => setInfo((previous) => previous && {
+                      ...previous, state: StopState.DrainingWav,
+                    }));
+                  })}>停止并进入复盘</button>
+                )}
+              </div>
+            </div>
+            {tokens.length > 0 ? (
+              <Teleprompter script={script} tokens={tokens} follow={follow} fontSize={fontSize}
+                calibrate={recording || simulating ? calibrate : undefined} />
+            ) : (
+              <p className="hint-text">请先在“1. 准备讲稿”中导入或粘贴讲稿。</p>
+            )}
+          </section>
+        )}
+
+        {mode === 'review' && canReview && info && timeline && (
+          <ReviewView
+            session={info}
+            script={script}
+            tokens={tokens}
+            timeline={timeline}
+            audioUrl={url}
+            fontSize={fontSize}
+            onFontSizeChange={setFontSize}
+            onError={setError}
+          />
+        )}
+      </main>
+    </div>
   );
 }

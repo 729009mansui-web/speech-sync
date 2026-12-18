@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import { app, ipcMain, protocol, utilityProcess, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import { app, dialog, ipcMain, protocol, utilityProcess, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { CHUNK_SAMPLES, SAMPLE_RATE, StopState, type CaptureSettings, type FlushResult, type PCMChunk, type ProbeStatus,
   type SessionInfo, type Timeline } from '../shared/types';
 import { normalizeRecognition, normalizeScript } from '../shared/aligner/normalizer';
@@ -282,6 +282,90 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
   ipcMain.handle('session:cancel-refinement', async (event, id: string, version: number) => {
     allow(event);
     await refine.cancel(id, version);
+  });
+
+  ipcMain.handle('session:waveform', async (event, id: string, rawBuckets = 480) => {
+    allow(event);
+    if (!validId(id)) throw new Error('会话 ID 无效');
+    const buckets = Math.max(32, Math.min(1200, Math.floor(Number(rawBuckets) || 480)));
+    const wavPath = join(root, id, 'audio.wav');
+    const handle = await open(wavPath, 'r');
+    try {
+      const info = await handle.stat();
+      const dataBytes = Math.max(0, info.size - 44);
+      const totalSamples = Math.floor(dataBytes / 2);
+      if (totalSamples === 0) return { peaks: [], durationSec: 0 };
+      const peaks = new Array<number>(buckets).fill(0);
+      const chunkBytes = 65536;
+      const buf = Buffer.allocUnsafe(chunkBytes);
+      let samplePos = 0;
+      let fileOffset = 44;
+      while (samplePos < totalSamples) {
+        const toRead = Math.min(chunkBytes, (totalSamples - samplePos) * 2);
+        const { bytesRead } = await handle.read(buf, 0, toRead, fileOffset);
+        if (bytesRead <= 0) break;
+        const count = Math.floor(bytesRead / 2);
+        for (let i = 0; i < count; i++) {
+          const amp = Math.abs(buf.readInt16LE(i * 2)) / 32768;
+          const bucket = Math.min(buckets - 1, Math.floor(((samplePos + i) * buckets) / totalSamples));
+          if (amp > peaks[bucket]) peaks[bucket] = amp;
+        }
+        samplePos += count;
+        fileOffset += count * 2;
+      }
+      return { peaks, durationSec: totalSamples / SAMPLE_RATE };
+    } finally {
+      await handle.close();
+    }
+  });
+
+  ipcMain.handle('session:read-slice', async (event, id: string, startSec: number, endSec: number) => {
+    allow(event);
+    if (!validId(id)) throw new Error('会话 ID 无效');
+    if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) {
+      throw new Error('试听区间无效');
+    }
+    const maxSliceSeconds = 120;
+    const clampedEnd = Math.min(endSec, startSec + maxSliceSeconds);
+    const wavPath = join(root, id, 'audio.wav');
+    const handle = await open(wavPath, 'r');
+    try {
+      const info = await handle.stat();
+      const totalSamples = Math.max(0, Math.floor((info.size - 44) / 2));
+      const startSample = Math.max(0, Math.min(totalSamples, Math.floor(startSec * SAMPLE_RATE)));
+      const endSample = Math.max(startSample, Math.min(totalSamples, Math.ceil(clampedEnd * SAMPLE_RATE)));
+      const count = endSample - startSample;
+      const samples = new Float32Array(count);
+      if (count > 0) {
+        const buf = Buffer.allocUnsafe(count * 2);
+        const { bytesRead } = await handle.read(buf, 0, count * 2, 44 + startSample * 2);
+        const readCount = Math.floor(bytesRead / 2);
+        for (let i = 0; i < readCount; i++) {
+          samples[i] = buf.readInt16LE(i * 2) / 32768;
+        }
+      }
+      return { samples, sampleRate: SAMPLE_RATE };
+    } finally {
+      await handle.close();
+    }
+  });
+
+  ipcMain.handle('session:export-report', async (event, id: string, format: 'md' | 'csv', content: string) => {
+    allow(event);
+    if (!validId(id)) throw new Error('会话 ID 无效');
+    if (format !== 'md' && format !== 'csv') throw new Error('不支持的导出格式');
+    if (typeof content !== 'string' || content.length > 2_000_000) throw new Error('报告内容超出限制');
+    const win = getWindow();
+    const save = await dialog.showSaveDialog(win ?? ({} as BrowserWindow), {
+      title: format === 'md' ? '导出 Markdown 耗时报告' : '导出 CSV 耗时报告',
+      defaultPath: `speech-sync-${id.slice(0, 8)}.${format}`,
+      filters: format === 'md'
+        ? [{ name: 'Markdown', extensions: ['md'] }]
+        : [{ name: 'CSV 表格', extensions: ['csv'] }],
+    });
+    if (save.canceled || !save.filePath) return { saved: false };
+    await writeFile(save.filePath, content, 'utf8');
+    return { saved: true, path: save.filePath };
   });
 
   ipcMain.handle('probe:run', async (event, models: boolean): Promise<ProbeStatus> => {

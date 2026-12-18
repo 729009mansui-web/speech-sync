@@ -107,6 +107,18 @@ export interface SessionInfo {
   error?: string;
   degraded?: boolean;
 }
+export interface WaveformSummary {
+  peaks: number[];
+  durationSec: number;
+}
+export interface AudioSlice {
+  samples: Float32Array;
+  sampleRate: number;
+}
+export interface ExportResult {
+  saved: boolean;
+  path?: string;
+}
 export interface SpeechSyncApi {
   start(capture: CaptureSettings, script?: string): Promise<SessionInfo>;
   append(chunk: PCMChunk): Promise<SessionInfo>;
@@ -120,5 +132,8 @@ export interface SpeechSyncApi {
   refinement(): Promise<RefineUpdate | undefined>;
   cancelRefinement(sessionId: string, timelineVersion: number): Promise<void>;
   onRefinement(listener: (update: RefineUpdate) => void): () => void;
+  waveform(sessionId: string, buckets?: number): Promise<WaveformSummary>;
+  readSlice(sessionId: string, startSec: number, endSec: number): Promise<AudioSlice>;
+  exportReport(sessionId: string, format: 'md' | 'csv', content: string): Promise<ExportResult>;
   probe(models: boolean): Promise<ProbeStatus>;
 }

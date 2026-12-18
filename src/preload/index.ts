@@ -22,6 +22,9 @@ const api: SpeechSyncApi = {
     ipcRenderer.on('session:refinement', handler);
     return () => { ipcRenderer.removeListener('session:refinement', handler); };
   },
+  waveform: (id, buckets) => ipcRenderer.invoke('session:waveform', id, buckets),
+  readSlice: (id, startSec, endSec) => ipcRenderer.invoke('session:read-slice', id, startSec, endSec),
+  exportReport: (id, format, content) => ipcRenderer.invoke('session:export-report', id, format, content),
   probe: (models) => ipcRenderer.invoke('probe:run', models),
 };
 contextBridge.exposeInMainWorld('speechSync', api);
