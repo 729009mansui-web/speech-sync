@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { LiveUpdate, SpeechSyncApi } from '../shared/types';
+import type { LiveUpdate, RefineUpdate, SpeechSyncApi } from '../shared/types';
 
 const api: SpeechSyncApi = {
   start: (settings, script) => ipcRenderer.invoke('session:start', settings, script),
@@ -15,6 +15,13 @@ const api: SpeechSyncApi = {
   interrupt: (id, reason) => ipcRenderer.invoke('session:interrupt', id, reason),
   list: () => ipcRenderer.invoke('session:list'),
   reopen: (id) => ipcRenderer.invoke('session:reopen', id),
+  refinement: () => ipcRenderer.invoke('session:refinement'),
+  cancelRefinement: (id, version) => ipcRenderer.invoke('session:cancel-refinement', id, version),
+  onRefinement: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, update: RefineUpdate) => listener(update);
+    ipcRenderer.on('session:refinement', handler);
+    return () => { ipcRenderer.removeListener('session:refinement', handler); };
+  },
   probe: (models) => ipcRenderer.invoke('probe:run', models),
 };
 contextBridge.exposeInMainWorld('speechSync', api);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SAMPLE_RATE, StopState, type FollowState, type ProbeStatus, type SessionInfo, type Timeline } from '../shared/types';
+import { SAMPLE_RATE, StopState, type FollowState, type ProbeStatus, type RefineUpdate, type SessionInfo, type Timeline } from '../shared/types';
 import { startRecorder } from './audio/recorder';
 import { normalizeRecognition, normalizeScript } from '../shared/aligner/normalizer';
 import { StreamingAligner } from '../shared/aligner/streamingAligner';
@@ -25,7 +25,10 @@ export function App() {
   const [follow, setFollow] = useState(EMPTY_FOLLOW);
   const [timeline, setTimeline] = useState<Timeline>();
   const [fontSize, setFontSize] = useState(34);
-  const [spans, setSpans] = useState<ReturnType<typeof previewSpans>>();
+  const [range, setRange] = useState<{ start: number; end: number }>();
+  const [refinement, setRefinement] = useState<RefineUpdate>();
+  const reviewId = useRef('');
+  const latestRefinement = useRef<RefineUpdate | undefined>(undefined);
   const [simulating, setSimulating] = useState(false);
   const simulation = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   const simulationAligner = useRef<StreamingAligner | undefined>(undefined);
@@ -33,6 +36,25 @@ export function App() {
   const activeId = useRef('');
   const reopenRequest = useRef(0);
   const tokens = useMemo(() => normalizeScript(script), [script]);
+  const spans = useMemo(() => timeline && range
+    ? previewSpans(tokens, timeline, range.start, range.end) : undefined, [tokens, timeline, range]);
+
+  useEffect(() => {
+    let sawEvent = false;
+    let mounted = true;
+    const update = (event: RefineUpdate) => {
+      latestRefinement.current = event;
+      setRefinement(event);
+      const refined = event.timeline;
+      if (event.status === 'complete' && refined && reviewId.current === event.sessionId) {
+        setTimeline((previous) => (previous?.timelineVersion ?? 0) < event.timelineVersion ? refined : previous);
+      }
+    };
+    const unsubscribe = api.onRefinement((event) => { sawEvent = true; update(event); });
+    void api.refinement().then((event) => { if (mounted && !sawEvent && event) update(event); })
+      .catch((err: unknown) => { if (mounted) setError(String(err)); });
+    return () => { mounted = false; unsubscribe(); };
+  }, [api]);
 
   useEffect(() => api.onFollow((event) => {
     if (event.sessionId !== activeId.current) return;
@@ -48,9 +70,7 @@ export function App() {
     if (simulationAligner.current) setFollow(simulationAligner.current.manualCalibrate(index, simulationSample.current));
     else if (activeId.current) void api.calibrate(activeId.current, index).catch((err: unknown) => setError(String(err)));
   }, [api]);
-  const inspect = useCallback((start: number, end: number) => {
-    if (timeline) setSpans(previewSpans(tokens, timeline, start, end));
-  }, [timeline, tokens]);
+  const inspect = useCallback((start: number, end: number) => setRange({ start, end }), []);
 
   function stopSimulation(): void {
     clearInterval(simulation.current);
@@ -61,6 +81,7 @@ export function App() {
   function simulate(): void {
     if (simulating) { stopSimulation(); return; }
     reopenRequest.current++;
+    reviewId.current = '';
     const source = draft.trim() ? draft : SAMPLE_SCRIPT;
     const words = normalizeScript(source);
     if (!words.length) { setError('讲稿没有可跟读的文字'); return; }
@@ -73,7 +94,7 @@ export function App() {
     setScript(source);
     setUrl('');
     setTimeline(undefined);
-    setSpans(undefined);
+    setRange(undefined);
     setFollow(EMPTY_FOLLOW);
     setSimulating(true);
     let count = 0;
@@ -95,11 +116,14 @@ export function App() {
     const request = ++reopenRequest.current;
     const saved = await api.reopen(id);
     if (request !== reopenRequest.current) return;
+    reviewId.current = id;
+    const latest = latestRefinement.current;
     setInfo(saved.info);
     setScript(saved.script);
-    setTimeline(saved.timeline);
+    setTimeline(latest?.sessionId === id && latest.timeline &&
+      latest.timelineVersion > (saved.timeline.timelineVersion ?? 0) ? latest.timeline : saved.timeline);
     setFollow(EMPTY_FOLLOW);
-    setSpans(undefined);
+    setRange(undefined);
     setUrl(saved.url);
   }
 
@@ -155,10 +179,11 @@ export function App() {
         <button disabled={locked || probing} onClick={() => void action(async () => {
           if (!normalizeScript(draft).length) throw new Error('请先导入或粘贴讲稿');
           reopenRequest.current++;
+          reviewId.current = '';
           setScript(draft);
           setFollow(EMPTY_FOLLOW);
           setTimeline(undefined);
-          setSpans(undefined);
+          setRange(undefined);
           setUrl('');
           recorder.current = await startRecorder(draft, update, (err) => {
             recorder.current = null;
@@ -183,6 +208,17 @@ export function App() {
           {info.error && <p role="alert">{info.error}</p>}
         </>}
       </section>
+      {refinement?.status === 'running' && <section aria-label="后台精修">
+        <h2>后台精修</h2>
+        <progress aria-label="精修进度" max={1} value={refinement.progress} />
+        <span> {Math.floor(refinement.progress * 100)}%</span>
+        <button onClick={() => void api.cancelRefinement(refinement.sessionId, refinement.timelineVersion)
+          .catch((err: unknown) => setError(String(err)))}>取消精修</button>
+      </section>}
+      {refinement?.sessionId === info?.sessionId && refinement?.status === 'failed' &&
+        <p role="alert">精修失败，已保留初版时间轴。{refinement.error}</p>}
+      {refinement?.sessionId === info?.sessionId && refinement?.status === 'cancelled' &&
+        <p role="status">精修已取消，已保留初版时间轴。</p>}
       {tokens.length > 0 && <section>
         <h2>{recording || simulating ? '实时提词' : '讲稿复盘'}</h2>
         <label>字号 <input type="range" min="20" max="64" value={fontSize}
@@ -193,9 +229,9 @@ export function App() {
         {timeline && info?.degraded && <p>录音期间实时跟随曾降级，初版时间轴可能有缺口。</p>}
         <Teleprompter script={script} tokens={tokens} follow={follow} fontSize={fontSize}
           calibrate={recording || simulating ? calibrate : undefined}
-          inspect={timeline ? inspect : undefined} />
+          inspect={timeline ? inspect : undefined} refined={timeline?.pass === 'pass2'} />
         {spans && <div aria-live="polite">
-          {spans.length ? <><p>Pass 1 粗略区间</p><ul>{spans.map((span, index) =>
+          {spans.length ? <><p>{timeline?.pass === 'pass2' ? '精修区间' : 'Pass 1 粗略区间'}</p><ul>{spans.map((span, index) =>
             <li key={index}>{span.start.toFixed(2)}–{span.end.toFixed(2)} 秒，耗时 {(span.end - span.start).toFixed(2)} 秒</li>
           )}</ul></> : <p>所选文字暂无可用时间。</p>}
         </div>}

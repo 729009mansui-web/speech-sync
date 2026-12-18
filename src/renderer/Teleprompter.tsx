@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, type CSSProperties } from 'react';
 import type { ScriptToken } from '../shared/aligner/normalizer';
-import type { FollowState, Timeline } from '../shared/types';
+import { isPlayableTime, type FollowState, type Timeline } from '../shared/types';
 
 interface Paragraph {
   id: number;
@@ -35,8 +35,8 @@ const ParagraphView = memo(function ParagraphView({ paragraph, script, cursor, r
   </p>;
 });
 
-export function Teleprompter({ script, tokens, follow, fontSize, calibrate, inspect }: {
-  script: string; tokens: ScriptToken[]; follow: FollowState; fontSize: number;
+export function Teleprompter({ script, tokens, follow, fontSize, calibrate, inspect, refined }: {
+  script: string; tokens: ScriptToken[]; follow: FollowState; fontSize: number; refined?: boolean;
   calibrate?: (index: number) => void; inspect?: (start: number, end: number) => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -67,7 +67,9 @@ export function Teleprompter({ script, tokens, follow, fontSize, calibrate, insp
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   }, [calibrate, follow.cursor, follow.ambiguous]);
 
-  return <div ref={viewport} className="teleprompter" style={{ '--reading-size': `${fontSize}px` } as CSSProperties}
+  return <>
+    {refined && <p role="status"><strong>精修完成</strong></p>}
+    <div ref={viewport} className="teleprompter" style={{ '--reading-size': `${fontSize}px` } as CSSProperties}
     onPointerUp={() => {
       const selection = window.getSelection();
       const view = viewport.current;
@@ -91,14 +93,15 @@ export function Teleprompter({ script, tokens, follow, fontSize, calibrate, insp
       cursor={tokens[follow.cursor]?.paragraphId === paragraph.id ? follow.cursor : -1}
       reached={Math.max(-1, Math.min(follow.maxReachedCursor - paragraph.first, paragraph.tokens.length - 1)) + paragraph.first}
       calibrate={calibrate} inspect={inspect} />)}
-  </div>;
+    </div>
+  </>;
 }
 
 export function previewSpans(tokens: ScriptToken[], timeline: Timeline, start: number, end: number) {
   const tokensInRange = new Set(tokens.flatMap((token, index) =>
     token.origStart < end && token.origEnd > start ? [index] : []));
   const matches = timeline.anchors.filter(({ tokenIndex, time }) => tokensInRange.has(tokenIndex) &&
-    time.startSource !== 'interpolated_visual_only' && time.endSec > time.startSec);
+    isPlayableTime(time) && (timeline.pass !== 'pass2' || time.confidence === 'high'));
   const spans: { start: number; end: number; lastIndex: number }[] = [];
   for (const { tokenIndex, time } of matches) {
     const last = spans[spans.length - 1];

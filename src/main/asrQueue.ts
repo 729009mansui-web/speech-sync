@@ -14,7 +14,7 @@ export class AsrQueue {
   private closed = false;
   private ending = false;
   private finishSent = false;
-  private resolveEnd?: () => void;
+  private readonly exited: Promise<void>;
   private timer: ReturnType<typeof setTimeout>;
 
   constructor(entry: string, modelRoot: string, receive: (message: AsrResponse) => void) {
@@ -24,7 +24,10 @@ export class AsrQueue {
       if (this.closed) return;
       try { receive({ type: 'error', message }); } finally { this.close(); }
     };
-    this.child.on('exit', (code) => fail(`在线识别子进程退出 (${code})`));
+    this.exited = new Promise((resolve) => this.child.once('exit', (code) => {
+      try { fail(`在线识别子进程退出 (${code})`); }
+      finally { resolve(); }
+    }));
     this.child.on('message', (message: AsrResponse) => {
       if (this.closed) return;
       if (message.type === 'error') { fail(message.message); return; }
@@ -59,14 +62,13 @@ export class AsrQueue {
   }
 
   finish(): Promise<void> {
-    if (this.closed) return Promise.resolve();
-    this.ending = true;
-    clearTimeout(this.timer);
-    return new Promise((resolve) => {
-      this.resolveEnd = () => resolve();
-      this.timer = setTimeout(() => { this.close(); resolve(); }, STOP_TIMEOUT);
+    if (!this.closed && !this.ending) {
+      this.ending = true;
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.close(), STOP_TIMEOUT);
       this.pump();
-    });
+    }
+    return this.exited;
   }
 
   get finalized(): boolean { return this.completed; }
@@ -78,6 +80,5 @@ export class AsrQueue {
     clearTimeout(this.timer);
     this.queue.length = 0;
     this.child.kill();
-    this.resolveEnd?.();
   }
 }

@@ -8,6 +8,7 @@ import { CHUNK_SAMPLES, SAMPLE_RATE, StopState, type CaptureSettings, type Flush
   type SessionInfo, type Timeline } from '../shared/types';
 import { normalizeRecognition, normalizeScript } from '../shared/aligner/normalizer';
 import { StreamingAligner } from '../shared/aligner/streamingAligner';
+import { RefineManager } from './refineManager';
 import { AsrQueue } from './asrQueue';
 import { MAX_SAMPLES, WavWriter } from './wavWriter';
 
@@ -30,6 +31,11 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
   let opening = false;
   let probing = false;
   const playback = new Map<string, string>();
+  const modelRoot = app.isPackaged ? join(process.resourcesPath, 'models') : join(app.getAppPath(), 'resources', 'models');
+  const refine = new RefineManager(join(__dirname, 'offline.cjs'), modelRoot, (update) => {
+    const contents = getWindow()?.webContents;
+    if (contents && !contents.isDestroyed()) contents.send('session:refinement', update);
+  });
 
   function allow(event: IpcMainInvokeEvent): void {
     const contents = getWindow()?.webContents;
@@ -84,12 +90,20 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
       try {
         await writeFile(join(directory, 'script.txt'), recording.script, 'utf8');
         const duration = info.sampleCount / SAMPLE_RATE;
-        const timeline: Timeline = { version: 1, anchors: recording.aligner.timeline
+        const timeline: Timeline = { version: 1, timelineVersion: 1, pass: 'pass1', anchors: recording.aligner.timeline
           .filter((anchor) => anchor.time.startSec <= duration)
           .map((anchor) => ({ ...anchor, time: { ...anchor.time, endSec: Math.min(duration, anchor.time.endSec) } })) };
         await writeFile(join(directory, 'timeline.json'), JSON.stringify(timeline));
         await writeFile(join(directory, 'session.tmp'), JSON.stringify(info));
         await rename(join(directory, 'session.tmp'), join(directory, 'session.json'));
+        if (!reason && info.sampleCount && recording.script.trim()) {
+          // Publish the ready Pass 1 session before starting the offline child.
+          setImmediate(() => {
+            if (!active && !opening && !probing && !waitingForQuit) {
+              refine.start(info.sessionId, directory, 2, info.gaps);
+            }
+          });
+        }
         return info;
       } finally {
         active = undefined;
@@ -107,6 +121,7 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     if (typeof script !== 'string' || script.length > 100000) throw new Error('讲稿上限为 100,000 个 UTF-16 单元');
     opening = true;
     try {
+      await refine.cancel();
       const sessionId = randomUUID();
       const directory = join(root, sessionId);
       await mkdir(directory, { recursive: true });
@@ -124,7 +139,6 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
       const recording: Recording = { info, writer, nextSeq: 0, script, aligner: new StreamingAligner(tokens) };
       active = recording;
       if (tokens.length) {
-        const modelRoot = app.isPackaged ? join(process.resourcesPath, 'models') : join(app.getAppPath(), 'resources', 'models');
         try {
           recording.asr = new AsrQueue(join(__dirname, 'asr.cjs'), modelRoot, (message) => {
             if (message.type === 'error' || message.type === 'gap') {
@@ -261,9 +275,18 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     }
   });
 
+  ipcMain.handle('session:refinement', (event) => {
+    allow(event);
+    return refine.state;
+  });
+  ipcMain.handle('session:cancel-refinement', async (event, id: string, version: number) => {
+    allow(event);
+    await refine.cancel(id, version);
+  });
+
   ipcMain.handle('probe:run', async (event, models: boolean): Promise<ProbeStatus> => {
     allow(event);
-    if (probing || opening || active) return { ok: false, error: '请等待录音或当前探针结束' };
+    if (probing || opening || active || refine.state?.status === 'running') return { ok: false, error: '请等待录音、精修或当前探针结束' };
     probing = true;
     try {
       const base = app.isPackaged ? process.resourcesPath : app.getAppPath();
@@ -312,11 +335,18 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     });
   });
   let waitingForQuit = false;
+  let quitReady = false;
   app.on('before-quit', (event) => {
-    if (!active) return;
+    if (quitReady) return;
     event.preventDefault();
     if (waitingForQuit) return;
     waitingForQuit = true;
-    void finish(active, '应用退出').catch(console.error).finally(() => app.quit());
+    void Promise.all([
+      active ? finish(active, '应用退出') : undefined,
+      refine.cancel(),
+    ]).catch(console.error).finally(() => {
+      quitReady = true;
+      app.quit();
+    });
   });
 }

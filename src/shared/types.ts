@@ -63,7 +63,34 @@ export interface FollowState {
   ambiguous: boolean;
 }
 export interface TimelineAnchor { tokenIndex: number; time: TokenSpanTime }
-export interface Timeline { version: 1; anchors: TimelineAnchor[] }
+export interface VadInterval { startSample: number; endSample: number }
+export interface TimelineRepetition {
+  tokenIndex: number;
+  intervals: TokenSpanTime[];
+  primaryIndex: number;
+  primaryReason: 'monotonic_anchor' | 'highest_evidence_then_earliest';
+}
+export interface Timeline {
+  version: 1;
+  timelineVersion?: number;
+  pass?: 'pass1' | 'pass2';
+  anchors: TimelineAnchor[];
+  vadSegments?: VadInterval[];
+  repetitions?: TimelineRepetition[];
+  ambiguous?: number[];
+}
+export interface RefineUpdate {
+  sessionId: string;
+  timelineVersion: number;
+  status: 'running' | 'cancelled' | 'failed' | 'complete';
+  progress: number;
+  timeline?: Timeline;
+  error?: string;
+}
+export function isPlayableTime(time: TokenSpanTime): boolean {
+  return time.confidence !== 'skipped' && time.startSource !== 'interpolated_visual_only' &&
+    time.endSource !== 'interpolated_visual_only' && time.endSec > time.startSec;
+}
 export interface LiveUpdate {
   sessionId: string;
   follow: FollowState;
@@ -90,5 +117,8 @@ export interface SpeechSyncApi {
   reopen(sessionId: string): Promise<{ info: SessionInfo; url: string; script: string; timeline: Timeline }>;
   calibrate(sessionId: string, tokenIndex: number): Promise<void>;
   onFollow(listener: (update: LiveUpdate) => void): () => void;
+  refinement(): Promise<RefineUpdate | undefined>;
+  cancelRefinement(sessionId: string, timelineVersion: number): Promise<void>;
+  onRefinement(listener: (update: RefineUpdate) => void): () => void;
   probe(models: boolean): Promise<ProbeStatus>;
 }
