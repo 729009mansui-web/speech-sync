@@ -13,6 +13,13 @@
     button, select { font: inherit; padding: 7px 12px; margin: 0 8px 8px 0; }
     audio { display: block; width: 100%; }
     pre { overflow: auto; max-height: 240px; }
+    textarea { display: block; width: 100%; box-sizing: border-box; min-height: 100px; margin: 12px 0; font: inherit; }
+    .teleprompter { max-height: 420px; overflow: auto; white-space: pre-wrap; line-height: 1.65;
+      font-size: var(--reading-size); overflow-wrap: anywhere; padding: 0 14px; border: 1px solid #d6dde7; }
+    .teleprompter p { margin: 0; }
+    .teleprompter .read { color: #5c6879; }
+    .teleprompter .current { background: #fce8a2; color: #152236; border-radius: 4px; }
+    .teleprompter [role=button] { cursor: pointer; }
     [role=alert] { color: #9b2424; }
   </style>
 </head>

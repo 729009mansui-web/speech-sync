@@ -10,7 +10,7 @@ type WorkletMessage =
   | ({ type: 'flushed' } & FlushResult)
   | { type: 'interrupted'; reason: string };
 
-export async function startRecorder(update: (info: SessionInfo) => void, fail: (error: unknown) => void) {
+export async function startRecorder(script: string, update: (info: SessionInfo) => void, fail: (error: unknown) => void) {
   const api = window.speechSync;
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, autoGainControl: false, noiseSuppression: false, echoCancellation: false },
@@ -26,7 +26,7 @@ export async function startRecorder(update: (info: SessionInfo) => void, fail: (
     mute.gain.value = 0;
     const track = stream.getAudioTracks()[0];
     const settings = track.getSettings();
-    const initial = await api.start({ ...settings, sampleRate: audio.sampleRate });
+    const initial = await api.start({ ...settings, sampleRate: audio.sampleRate }, script);
     const id = initial.sessionId;
     let queue = Promise.resolve();
     let writeError: unknown;

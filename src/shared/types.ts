@@ -57,6 +57,20 @@ export interface CaptureSettings {
   noiseSuppression?: boolean;
   echoCancellation?: boolean;
 }
+export interface FollowState {
+  cursor: number;
+  maxReachedCursor: number;
+  ambiguous: boolean;
+}
+export interface TimelineAnchor { tokenIndex: number; time: TokenSpanTime }
+export interface Timeline { version: 1; anchors: TimelineAnchor[] }
+export interface LiveUpdate {
+  sessionId: string;
+  follow: FollowState;
+  degraded: boolean;
+  state: StopState;
+}
+
 export interface SessionInfo {
   sessionId: string;
   state: StopState;
@@ -64,14 +78,17 @@ export interface SessionInfo {
   gaps: SampleRange[];
   capture: CaptureSettings;
   error?: string;
+  degraded?: boolean;
 }
 export interface SpeechSyncApi {
-  start(capture: CaptureSettings): Promise<SessionInfo>;
+  start(capture: CaptureSettings, script?: string): Promise<SessionInfo>;
   append(chunk: PCMChunk): Promise<SessionInfo>;
   flushing(sessionId: string): Promise<SessionInfo>;
   stop(sessionId: string, flush: FlushResult): Promise<SessionInfo>;
   interrupt(sessionId: string, reason: string): Promise<SessionInfo>;
   list(): Promise<SessionInfo[]>;
-  reopen(sessionId: string): Promise<{ info: SessionInfo; url: string }>;
+  reopen(sessionId: string): Promise<{ info: SessionInfo; url: string; script: string; timeline: Timeline }>;
+  calibrate(sessionId: string, tokenIndex: number): Promise<void>;
+  onFollow(listener: (update: LiveUpdate) => void): () => void;
   probe(models: boolean): Promise<ProbeStatus>;
 }

@@ -4,12 +4,18 @@ import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promi
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { app, ipcMain, protocol, utilityProcess, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
-import { CHUNK_SAMPLES, StopState, type CaptureSettings, type FlushResult, type PCMChunk, type ProbeStatus,
-  type SessionInfo } from '../shared/types';
+import { CHUNK_SAMPLES, SAMPLE_RATE, StopState, type CaptureSettings, type FlushResult, type PCMChunk, type ProbeStatus,
+  type SessionInfo, type Timeline } from '../shared/types';
+import { normalizeRecognition, normalizeScript } from '../shared/aligner/normalizer';
+import { StreamingAligner } from '../shared/aligner/streamingAligner';
+import { AsrQueue } from './asrQueue';
 import { MAX_SAMPLES, WavWriter } from './wavWriter';
 
 interface Recording {
   info: SessionInfo;
+  script: string;
+  aligner: StreamingAligner;
+  asr?: AsrQueue;
   writer: WavWriter;
   nextSeq: number;
   pending?: Promise<void>;
@@ -41,6 +47,15 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     return { ...recording.info, sampleCount: recording.writer.sampleCount, gaps: recording.writer.gaps };
   }
 
+  function publish(recording: Recording): void {
+    const contents = getWindow()?.webContents;
+    if (!contents || contents.isDestroyed()) return;
+    contents.send('session:follow', {
+      sessionId: recording.info.sessionId, state: recording.info.state,
+      follow: recording.aligner.state, degraded: recording.info.degraded === true,
+    });
+  }
+
   function finish(recording: Recording, reason?: string, flush?: FlushResult): Promise<SessionInfo> {
     if (recording.closing) return recording.closing;
     recording.info.state = StopState.DrainingWav;
@@ -56,11 +71,23 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
       } catch (error) {
         reason = String(error);
       }
+      recording.info.state = StopState.FinalizingPass1;
+      publish(recording);
+      if (recording.asr) {
+        await recording.asr.finish();
+        if (!recording.asr.finalized) recording.info.degraded = true;
+      }
       recording.info.state = reason ? StopState.Interrupted : StopState.Ready;
       if (reason) recording.info.error = reason;
       const info = snapshot(recording);
       const directory = join(root, info.sessionId);
       try {
+        await writeFile(join(directory, 'script.txt'), recording.script, 'utf8');
+        const duration = info.sampleCount / SAMPLE_RATE;
+        const timeline: Timeline = { version: 1, anchors: recording.aligner.timeline
+          .filter((anchor) => anchor.time.startSec <= duration)
+          .map((anchor) => ({ ...anchor, time: { ...anchor.time, endSec: Math.min(duration, anchor.time.endSec) } })) };
+        await writeFile(join(directory, 'timeline.json'), JSON.stringify(timeline));
         await writeFile(join(directory, 'session.tmp'), JSON.stringify(info));
         await rename(join(directory, 'session.tmp'), join(directory, 'session.json'));
         return info;
@@ -71,17 +98,19 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     return recording.closing;
   }
 
-  ipcMain.handle('session:start', async (event, capture: CaptureSettings) => {
+  ipcMain.handle('session:start', async (event, capture: CaptureSettings, script = '') => {
     allow(event);
     if (opening || active || probing) throw new Error('请等待当前录音或探针结束');
     if (!capture || !Number.isFinite(capture.sampleRate) || capture.sampleRate < 16000) {
       throw new Error('不支持当前采样率');
     }
+    if (typeof script !== 'string' || script.length > 100000) throw new Error('讲稿上限为 100,000 个 UTF-16 单元');
     opening = true;
     try {
       const sessionId = randomUUID();
       const directory = join(root, sessionId);
       await mkdir(directory, { recursive: true });
+      const tokens = normalizeScript(script);
       const writer = await WavWriter.create(join(directory, 'audio.wav'));
       const info: SessionInfo = {
         sessionId, state: StopState.Recording, sampleCount: 0, gaps: [],
@@ -92,7 +121,28 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
           echoCancellation: capture.echoCancellation === true,
         },
       };
-      active = { info, writer, nextSeq: 0 };
+      const recording: Recording = { info, writer, nextSeq: 0, script, aligner: new StreamingAligner(tokens) };
+      active = recording;
+      if (tokens.length) {
+        const modelRoot = app.isPackaged ? join(process.resourcesPath, 'models') : join(app.getAppPath(), 'resources', 'models');
+        try {
+          recording.asr = new AsrQueue(join(__dirname, 'asr.cjs'), modelRoot, (message) => {
+            if (message.type === 'error' || message.type === 'gap') {
+              info.degraded = true;
+              publish(recording);
+            }
+            if (message.type === 'snapshot') {
+              const { fields, origin, segment, final } = message;
+              const times = fields.timestamps?.map((time) => time + origin / SAMPLE_RATE);
+              const input = normalizeRecognition(fields.tokens ?? [], times, fields.durations ?? []);
+              recording.aligner.update(input, segment, final);
+              publish(recording);
+            }
+          });
+        } catch {
+          info.degraded = true;
+        }
+      }
       if (event.sender.isDestroyed()) await finish(active, '录音窗口已关闭');
       return info;
     } finally {
@@ -111,6 +161,7 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
       throw new Error('PCM 序号、位置或长度不合法');
     }
     recording.pending = recording.writer.append(chunk.startSample, chunk.pcm);
+    if (recording.asr && !recording.asr.offer(chunk)) recording.info.degraded = true;
     try {
       await recording.pending;
       recording.nextSeq = chunk.seq + 1;
@@ -121,6 +172,14 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     } finally {
       recording.pending = undefined;
     }
+  });
+
+  ipcMain.handle('session:calibrate', (event, id: string, tokenIndex: number) => {
+    allow(event);
+    const recording = current(id);
+    if (recording.info.state !== StopState.Recording) throw new Error('当前无法校准');
+    recording.aligner.manualCalibrate(tokenIndex, recording.writer.sampleCount);
+    publish(recording);
   });
 
   ipcMain.handle('session:flushing', (event, id: string) => {
@@ -169,7 +228,12 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     const token = randomUUID();
     playback.clear();
     playback.set(token, id);
-    return { info, url: `speechsync-audio://local/${token}` };
+    const optional = async (file: string) => {
+      try { return await readFile(join(root, id, file), 'utf8'); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; return undefined; }
+    };
+    const [script, timeline] = await Promise.all([optional('script.txt'), optional('timeline.json')]);
+    return { info, script: script ?? '', timeline: timeline ? JSON.parse(timeline) as Timeline : { version: 1, anchors: [] }, url: `speechsync-audio://local/${token}` };
   });
 
   protocol.handle('speechsync-audio', async (request) => {

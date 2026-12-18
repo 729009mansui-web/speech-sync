@@ -1,8 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { SpeechSyncApi } from '../shared/types';
+import type { LiveUpdate, SpeechSyncApi } from '../shared/types';
 
 const api: SpeechSyncApi = {
-  start: (settings) => ipcRenderer.invoke('session:start', settings),
+  start: (settings, script) => ipcRenderer.invoke('session:start', settings, script),
+  calibrate: (id, index) => ipcRenderer.invoke('session:calibrate', id, index),
+  onFollow: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, update: LiveUpdate) => listener(update);
+    ipcRenderer.on('session:follow', handler);
+    return () => { ipcRenderer.removeListener('session:follow', handler); };
+  },
   append: (chunk) => ipcRenderer.invoke('session:append', chunk),
   flushing: (id) => ipcRenderer.invoke('session:flushing', id),
   stop: (id, flush) => ipcRenderer.invoke('session:stop', id, flush),

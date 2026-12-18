@@ -4,15 +4,19 @@
   "private": true,
   "description": "Local recording and speech model validation",
   "main": "dist/desktop/main.cjs",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "npm run build && electron .",
     "build": "tsc --noEmit && vite build && vite build --mode desktop",
     "probe": "node probes/model-probe.mjs",
+    "test": "node --experimental-transform-types --disable-warning=ExperimentalWarning --test --test-isolation=none tests/*.test.mjs",
     "download-models": "node scripts/download-models.mjs",
     "pack:linux": "npm run build && electron-builder --linux AppImage dir"
   },
   "dependencies": {
+    "pinyin-pro": "^3.29.5",
     "react": "19.1.0",
     "react-dom": "19.1.0",
     "sherpa-onnx-node": "1.12.20"

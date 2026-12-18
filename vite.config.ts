@@ -9,6 +9,7 @@ export default defineConfig(({ mode }) => mode === 'desktop' ? {
     rollupOptions: {
       input: {
         main: resolve('src/main/index.ts'),
+        asr: resolve('src/worker/asrProcess.ts'),
         preload: resolve('src/preload/index.ts'),
       },
       external: (id) => isBuiltin(id) || id === 'electron' || /^sherpa-onnx(?:-|\/|$)/.test(id),
