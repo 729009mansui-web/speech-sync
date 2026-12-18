@@ -24,13 +24,13 @@ jobs:
         include:
           - os: windows-latest
             platform: win
-            pack_cmd: npm run pack:win
+            pack_cmd: npx electron-builder --win nsis portable --publish never
           - os: ubuntu-latest
             platform: linux
-            pack_cmd: npx electron-builder --linux AppImage
+            pack_cmd: npx electron-builder --linux AppImage --publish never
           - os: macos-latest
             platform: mac
-            pack_cmd: npm run pack:mac
+            pack_cmd: npx electron-builder --mac dmg --publish never
 
     steps:
       - name: Checkout repository
