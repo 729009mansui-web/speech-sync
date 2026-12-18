@@ -1,0 +1,103 @@
+name: Build & Release Installers
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: false
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+            pack_cmd: npm run pack:win
+          - os: ubuntu-latest
+            platform: linux
+            pack_cmd: npx electron-builder --linux AppImage
+          - os: macos-latest
+            platform: mac
+            pack_cmd: npm run pack:mac
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run build and unit tests
+        run: npm run build && npm test
+
+      - name: Download offline ONNX models (bundled into installer)
+        env:
+          HF_ENDPOINT: https://huggingface.co
+        run: npm run download-models
+
+      - name: Package desktop installer
+        run: ${{ matrix.pack_cmd }}
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.platform }}
+          path: |
+            release/*.exe
+            release/*.AppImage
+            release/*.dmg
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Determine release tag
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ github.event.inputs.tag || 'v0.1.0' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: SpeechSync ${{ steps.meta.outputs.tag }}
+          body: |
+            ## SpeechSync 离线桌面端（开箱即用，已内置全部语音识别模型）
+
+            - **Windows**：下载 `*-win-x64-nsis.exe`（标准安装版）或 `*-win-x64-portable.exe`（免安装绿色版）直接运行。
+            - **macOS**：Apple Silicon（M1/M2/M3/M4）下载 `*-mac-arm64.dmg`，Intel Mac 下载 `*-mac-x64.dmg`。
+            - **Linux**：下载 `*-linux-x64.AppImage`，赋予可执行权限后双击运行。
+
+            > 所有语音识别与时间轴精修均在本地离线完成，无需联网，不上传音频。
+          files: artifacts/*

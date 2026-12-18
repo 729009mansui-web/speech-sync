@@ -14,6 +14,30 @@ extraResources:
     to: models
   - from: probes/model-probe.mjs
     to: probes/model-probe.mjs
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+  artifactName: "${productName}-${version}-win-${arch}-${target}.${ext}"
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+mac:
+  target:
+    - target: dmg
+      arch: [arm64]
+  category: public.app-category.productivity
+  identity: null
+  artifactName: "${productName}-${version}-mac-${arch}.${ext}"
 linux:
-  target: [AppImage, dir]
+  target:
+    - target: AppImage
+      arch: [x64]
+    - target: dir
+      arch: [x64]
   category: AudioVideo
+  artifactName: "${productName}-${version}-linux-${arch}.${ext}"
