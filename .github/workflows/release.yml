@@ -95,7 +95,7 @@ jobs:
           body: |
             ## SpeechSync 离线桌面端（开箱即用，已内置全部语音识别模型）
 
-            - **Windows**：下载 `*-win-x64-nsis.exe`（标准安装版）或 `*-win-x64-portable.exe`（免安装绿色版）直接运行。
+            - **Windows**：下载 `*-win-x64-setup.exe`（标准安装版）或 `*-win-x64-portable.exe`（免安装绿色版）直接运行。
             - **macOS**：Apple Silicon（M1/M2/M3/M4）下载 `*-mac-arm64.dmg`，Intel Mac 下载 `*-mac-x64.dmg`。
             - **Linux**：下载 `*-linux-x64.AppImage`，赋予可执行权限后双击运行。
 

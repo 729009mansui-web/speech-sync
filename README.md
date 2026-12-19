@@ -11,7 +11,7 @@
 ## 直接下载使用（普通用户）
 
 前往本仓库的 **Releases** 页面下载对应系统安装包（已内置离线模型，下载双击即可使用，无需配置环境）：
-- **Windows**：`SpeechSync-*-win-x64-nsis.exe`（安装版）或 `SpeechSync-*-win-x64-portable.exe`（绿色版）
+- **Windows**：`SpeechSync-*-win-x64-setup.exe`（安装版）或 `SpeechSync-*-win-x64-portable.exe`（绿色版）
 - **macOS**：`SpeechSync-*-mac-arm64.dmg`（Apple Silicon）或 `SpeechSync-*-mac-x64.dmg`（Intel）
 - **Linux**：`SpeechSync-*-linux-x64.AppImage`
 
